@@ -20,6 +20,19 @@ const emptyState = document.getElementById('empty-state');
 const tabBtns = document.querySelectorAll('.tab-btn');
 const tabContents = document.querySelectorAll('.tab-content');
 
+// Template elements
+const inputPathEl = document.getElementById('input-path');
+const outputPathEl = document.getElementById('output-path');
+const saveTemplateBtn = document.getElementById('save-template-btn');
+const templateFileInput = document.getElementById('template-file-input');
+const presetBtns = document.querySelectorAll('.preset-btn');
+
+// Current template configuration
+let currentTemplate = {
+    inputPath: '',
+    outputPath: ''
+};
+
 // Tab switching
 tabBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -83,14 +96,84 @@ function readFile(file) {
     reader.readAsText(file);
 }
 
+// Get value from object using dot notation path (supports array indexing like choices[0])
+function getByPath(obj, path) {
+    if (!path) return obj;
+
+    const parts = path.split('.').flatMap(part => {
+        // Handle array indexing like choices[0]
+        const match = part.match(/^([^\[]+)(?:\[(\d+)\])?$/);
+        if (match) {
+            const [, key, index] = match;
+            return index !== undefined ? [key, parseInt(index)] : [key];
+        }
+        return [part];
+    });
+
+    let current = obj;
+    for (const part of parts) {
+        if (current === undefined || current === null) return undefined;
+        current = current[part];
+    }
+    return current;
+}
+
 // Parse JSON and render chat
 function parseAndRender(jsonText) {
     try {
         const data = JSON.parse(jsonText);
-        const messages = data.messages || data;
+        let messages = [];
 
-        if (!Array.isArray(messages)) {
-            throw new Error('Expected messages array');
+        // Try template paths first
+        if (currentTemplate.inputPath) {
+            const inputMessages = getByPath(data, currentTemplate.inputPath);
+            if (Array.isArray(inputMessages)) {
+                messages = [...inputMessages];
+            }
+        }
+
+        // If no template or template didn't work, fall back to standard detection
+        if (messages.length === 0) {
+            if (Array.isArray(data.messages)) {
+                messages = data.messages;
+            } else if (Array.isArray(data.input_data)) {
+                messages = data.input_data;
+            } else if (Array.isArray(data)) {
+                messages = data;
+            }
+        }
+
+        // Try to extract output message if template specifies it
+        if (currentTemplate.outputPath) {
+            const outputData = getByPath(data, currentTemplate.outputPath);
+            if (outputData) {
+                // Handle different output formats
+                if (outputData.role && outputData.content !== undefined) {
+                    messages.push(outputData);
+                } else if (outputData.choices && Array.isArray(outputData.choices)) {
+                    // OpenAI-style response
+                    for (const choice of outputData.choices) {
+                        if (choice.message) {
+                            messages.push(choice.message);
+                        }
+                    }
+                } else if (outputData.content) {
+                    messages.push({ role: 'assistant', content: outputData.content });
+                }
+            }
+        } else if (!currentTemplate.inputPath) {
+            // Auto-detect output_data for common formats
+            if (data.output_data?.choices) {
+                for (const choice of data.output_data.choices) {
+                    if (choice.message) {
+                        messages.push(choice.message);
+                    }
+                }
+            }
+        }
+
+        if (!Array.isArray(messages) || messages.length === 0) {
+            throw new Error('No messages found. Try setting a template path.');
         }
 
         renderChat(messages);
@@ -267,5 +350,66 @@ function renderChat(messages) {
 jsonInput.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.key === 'Enter') {
         renderBtn.click();
+    }
+});
+
+// Template functionality
+inputPathEl.addEventListener('input', () => {
+    currentTemplate.inputPath = inputPathEl.value.trim();
+});
+
+outputPathEl.addEventListener('input', () => {
+    currentTemplate.outputPath = outputPathEl.value.trim();
+});
+
+// Preset buttons
+presetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+        const inputPath = btn.dataset.input || '';
+        const outputPath = btn.dataset.output || '';
+        inputPathEl.value = inputPath;
+        outputPathEl.value = outputPath;
+        currentTemplate.inputPath = inputPath;
+        currentTemplate.outputPath = outputPath;
+    });
+});
+
+// Save template as JSON file
+saveTemplateBtn.addEventListener('click', () => {
+    const template = {
+        _type: 'chat_viewer_template',
+        inputPath: currentTemplate.inputPath,
+        outputPath: currentTemplate.outputPath
+    };
+    const blob = new Blob([JSON.stringify(template, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'chat_template.json';
+    a.click();
+    URL.revokeObjectURL(url);
+});
+
+// Load template from file
+templateFileInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (file) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            try {
+                const template = JSON.parse(e.target.result);
+                if (template._type === 'chat_viewer_template') {
+                    inputPathEl.value = template.inputPath || '';
+                    outputPathEl.value = template.outputPath || '';
+                    currentTemplate.inputPath = template.inputPath || '';
+                    currentTemplate.outputPath = template.outputPath || '';
+                } else {
+                    showError('Invalid template file');
+                }
+            } catch (err) {
+                showError(`Template parse error: ${err.message}`);
+            }
+        };
+        reader.readAsText(file);
     }
 });

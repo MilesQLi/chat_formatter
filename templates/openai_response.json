@@ -1,0 +1,7 @@
+{
+  "_type": "chat_viewer_template",
+  "name": "OpenAI API Response",
+  "description": "For viewing OpenAI API request/response logs with input messages and completion output",
+  "inputPath": "request.messages",
+  "outputPath": "response.choices[0].message"
+}
